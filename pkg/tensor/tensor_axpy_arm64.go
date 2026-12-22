@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build arm64 && !nocpu
 
 package tensor
 
@@ -7,6 +7,10 @@ package tensor
 const axpyNEONMinLen = 8
 
 func axpyF32(dst []float32, alpha float32, src []float32) {
+	if err := axpyF32GPU(dst, src, alpha); err == nil {
+		return
+	}
+
 	n := len(dst)
 	if n >= axpyNEONMinLen {
 		n4 := n &^ 3

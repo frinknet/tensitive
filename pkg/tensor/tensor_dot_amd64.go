@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build amd64 && !nocpu
 
 package tensor
 
@@ -11,6 +11,10 @@ var useAVX2FMA = cpu.X86.HasAVX2 && cpu.X86.HasFMA
 // dotF32 returns the dot product of a and b.
 // len(a) must equal len(b); the caller is responsible for this.
 func dotF32(a, b []float32) float32 {
+	if s, err := dotF32GPU(a, b); err == nil {
+		return s
+	}
+
 	if useAVX2FMA && len(a) >= 8 {
 		return dotF32AVX2(&a[0], &b[0], len(a))
 	}

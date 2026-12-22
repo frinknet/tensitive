@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build arm64 && !nocpu
 
 package tensor
 
@@ -12,6 +12,9 @@ const gemmPanelFloats = 1 << 15
 // for the leftover rows (a batch-1 Linear is all 1×4), and DotProduct for
 // the leftover b rows.
 func matMulTransB(c []float32, ldc int, a, b []float32, m, n, k int) {
+	if err := matMulTransBGPU(c, ldc, a, b, m, n, k); err == nil {
+		return
+	}
 	k4 := k &^ 3
 	if k4 == 0 {
 		matMulTransBGeneric(c, ldc, a, b, m, n, k)

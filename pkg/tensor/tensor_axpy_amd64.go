@@ -1,8 +1,12 @@
-//go:build amd64
+//go:build amd64 && !nocpu
 
 package tensor
 
 func axpyF32(dst []float32, alpha float32, src []float32) {
+	if err := axpyF32GPU(dst, src, alpha); err == nil {
+		return
+	}
+
 	n := len(dst)
 	if useAVX2FMA && n >= 8 {
 		n8 := n &^ 7

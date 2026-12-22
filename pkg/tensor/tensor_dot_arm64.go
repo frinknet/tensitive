@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build arm64 && !nocpu
 
 package tensor
 
@@ -11,6 +11,10 @@ const dotNEONMinLen = 48
 // dotF32 dispatches to NEON assembly on ARM64. All AArch64 CPUs have NEON,
 // so no runtime feature detection is needed.
 func dotF32(a, b []float32) float32 {
+	if s, err := dotF32GPU(a, b); err == nil {
+		return s
+	}
+
 	if len(a) >= dotNEONMinLen {
 		return dotF32NEON(&a[0], &b[0], len(a))
 	}

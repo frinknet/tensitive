@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build amd64 && !nocpu
 
 package tensor
 
@@ -12,6 +12,9 @@ const gemmPanelFloats = 1 << 15
 // for leftover rows (a batch-1 Linear is all 1x4), and DotProduct for
 // leftover b rows. Falls back to the generic loop without AVX2+FMA.
 func matMulTransB(c []float32, ldc int, a, b []float32, m, n, k int) {
+	if err := matMulTransBGPU(c, ldc, a, b, m, n, k); err == nil {
+		return
+	}
 	if !useAVX2FMA {
 		matMulTransBGeneric(c, ldc, a, b, m, n, k)
 		return
