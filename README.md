@@ -17,7 +17,7 @@ tensitive/
 ├── pkg/tensor/          # Tensor math library
 │   ├── tensor.go        # Tensor struct (shape + data), constructors
 │   ├── tensor_runtime.go# ParallelRange worker pool
-│   ├── tensor_util.go   # ShapeElemCount, normalizeDim, computeStrides
+│   ├── tensor_util.go   # ShapeElemCount, normalizeDim, computeStrides, PhiloxRNG, DiffusionStep, TopK
 │   ├── tensor_axpy.go   # Axpy
 │   ├── tensor_dot.go    # DotProduct
 │   ├── tensor_gemm.go   # MatMulTransB, OuterProduct, Gemv, QuantizedMatMul, MatMulTernary
@@ -25,6 +25,8 @@ tensitive/
 │   ├── tensor_nn_ext.go # GroupNorm, GEGLU, ParamFreeSigmoidAttn, LCMStep, ReLU, LeakyReLU, Silu, Mish, Sigmoid, Tanh, Softplus, SquaredReLU
 │   ├── tensor_shape_ops.go # Narrow, Gather, Transpose, Concat, Pad, Roll, Shift, Flip, Reverse, OneHot
 │   ├── tensor_conv2d.go # Conv2D_NHWC, UpsampleNearest2x, PixelShuffle2x
+│   ├── tensor_conv1d.go # Conv1D, ConvTranspose1D
+│   ├── tensor_pool.go   # MaxPool1D/3D, AvgPool1D/3D, AdaptiveAvgPool1D/2D, AdaptiveMaxPool2D, LpPool2D
 │   ├── tensor_rwkv.go   # TokenShift, WKVDecay, WKV6, WKV7, HeadGroupNorm, SquaredReLU, SelectiveScan, LSTMCell, GRUCell
 │   ├── tensor_axpy_amd64.go   //go:build amd64
 │   ├── tensor_dot_amd64.go  //go:build amd64
