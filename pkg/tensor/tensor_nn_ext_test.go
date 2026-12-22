@@ -142,3 +142,147 @@ func TestLCMStep_Mismatch(t *testing.T) {
 		t.Fatal("expected error for mismatched lengths")
 	}
 }
+
+func TestReLU(t *testing.T) {
+	x := []float32{-2, -1, 0, 1, 2}
+	xT := NewOwned(x, []int64{5})
+
+	out, err := ReLU(xT)
+	if err != nil {
+		t.Fatalf("ReLU: %v", err)
+	}
+
+	exp := []float32{0, 0, 0, 1, 2}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-5 {
+			t.Fatalf("out[%d]=%v, want %v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestLeakyReLU(t *testing.T) {
+	x := []float32{-2, -1, 0, 1, 2}
+	xT := NewOwned(x, []int64{5})
+
+	out, err := LeakyReLU(xT, 0.1)
+	if err != nil {
+		t.Fatalf("LeakyReLU: %v", err)
+	}
+
+	exp := []float32{-0.2, -0.1, 0, 1, 2}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-5 {
+			t.Fatalf("out[%d]=%v, want %v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestGELU(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := GELU(xT)
+	if err != nil {
+		t.Fatalf("GELU: %v", err)
+	}
+
+	// GELU(-1) ≈ -0.1588, GELU(0) = 0, GELU(1) ≈ 0.8412
+	exp := []float32{-0.1588, 0, 0.8412}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestSiLU(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := SiLU(xT)
+	if err != nil {
+		t.Fatalf("SiLU: %v", err)
+	}
+
+	// SiLU(x) = x * sigmoid(x)
+	// SiLU(-1) ≈ -0.2689, SiLU(0) = 0, SiLU(1) ≈ 0.7311
+	exp := []float32{-0.2689, 0, 0.7311}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestMish(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := Mish(xT)
+	if err != nil {
+		t.Fatalf("Mish: %v", err)
+	}
+
+	// Mish(x) = x * tanh(softplus(x))
+	// Mish(-1) ≈ -0.3034, Mish(0) = 0, Mish(1) ≈ 0.8651
+	exp := []float32{-0.3034, 0, 0.8651}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestSigmoid(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := Sigmoid(xT)
+	if err != nil {
+		t.Fatalf("Sigmoid: %v", err)
+	}
+
+	// sigmoid(-1) ≈ 0.2689, sigmoid(0) = 0.5, sigmoid(1) ≈ 0.7311
+	exp := []float32{0.2689, 0.5, 0.7311}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestTanh(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := Tanh(xT)
+	if err != nil {
+		t.Fatalf("Tanh: %v", err)
+	}
+
+	// tanh(-1) ≈ -0.7616, tanh(0) = 0, tanh(1) ≈ 0.7616
+	exp := []float32{-0.7616, 0, 0.7616}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}
+
+func TestSoftplus(t *testing.T) {
+	x := []float32{-1, 0, 1}
+	xT := NewOwned(x, []int64{3})
+
+	out, err := Softplus(xT)
+	if err != nil {
+		t.Fatalf("Softplus: %v", err)
+	}
+
+	// softplus(-1) ≈ 0.3133, softplus(0) = ln(2) ≈ 0.6931, softplus(1) ≈ 1.3133
+	exp := []float32{0.3133, 0.6931, 1.3133}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-4 {
+			t.Fatalf("out[%d]=%v, want ~%v", i, out.data[i], v)
+		}
+	}
+}

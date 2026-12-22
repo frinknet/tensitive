@@ -5,6 +5,14 @@ import (
 	"fmt"
 )
 
+func strideFromDim(shape []int64, dim int) int64 {
+	stride := int64(1)
+	for d := dim + 1; d < len(shape); d++ {
+		stride *= shape[d]
+	}
+	return stride
+}
+
 // Narrow slices the tensor along a single dimension.
 func (t *Tensor) Narrow(dim int, start, length int64) (*Tensor, error) {
 	if t == nil {
@@ -23,8 +31,6 @@ func (t *Tensor) Narrow(dim int, start, length int64) (*Tensor, error) {
 	outShape := append([]int64(nil), t.shape...)
 	outShape[dim] = length
 
-	// Fast path: narrowing the LAST dim of a row-major tensor is a
-	// set of contiguous row copies (QKV splits dominate runtime).
 	if dim == len(t.shape)-1 {
 		out, err := Zeros(outShape)
 		if err != nil {
@@ -161,7 +167,6 @@ func (t *Tensor) Transpose(dim1, dim2 int) (*Tensor, error) {
 }
 
 func transposeFastPath(t *Tensor, d1, d2 int) (*Tensor, bool, error) {
-	// Hot-path in FlowLM/Mimi attention: [B,T,H,D] <-> [B,H,T,D].
 	if t.Rank() == 4 && ((d1 == 1 && d2 == 2) || (d1 == 2 && d2 == 1)) {
 		return transposeRank4Swap12(t)
 	}
@@ -205,79 +210,227 @@ func transposeRank4Swap12(t *Tensor) (*Tensor, bool, error) {
 	return out, true, nil
 }
 
-// Concat concatenates tensors along dim.
-//
-//nolint:funlen // Keep full shape validation and copy loop together for correctness/readability.
-func Concat(tensors []*Tensor, dim int) (*Tensor, error) {
-	if len(tensors) == 0 {
-		return nil, errors.New("tensor: concat requires at least one tensor")
+// Pad pads a tensor with a constant value along each dimension.
+// padding is a list of [before, after] pairs for each dimension.
+func Pad(x *Tensor, padding []int64, value float32) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: pad requires non-nil x")
+	}
+	if len(padding) != 2*x.Rank() {
+		return nil, fmt.Errorf("tensor: pad requires %d padding values (2 per dim), got %d", 2*x.Rank(), len(padding))
 	}
 
-	first := tensors[0]
-	if first == nil {
-		return nil, errors.New("tensor: concat tensor 0 is nil")
+	outShape := make([]int64, x.Rank())
+	for i := 0; i < x.Rank(); i++ {
+		outShape[i] = x.shape[i] + padding[2*i] + padding[2*i+1]
 	}
 
-	rank := len(first.shape)
-
-	dim, err := normalizeDim(dim, rank)
-	if err != nil {
-		return nil, fmt.Errorf("tensor: concat: %w", err)
+	total := int64(1)
+	for _, d := range outShape {
+		total *= d
+	}
+	out := make([]float32, total)
+	for i := range out {
+		out[i] = value
 	}
 
-	outShape := append([]int64(nil), first.shape...)
-	outShape[dim] = 0
-
-	for i, t := range tensors {
-		if t == nil {
-			return nil, fmt.Errorf("tensor: concat tensor %d is nil", i)
+	switch x.Rank() {
+	case 1:
+		for i := 0; i < int(x.shape[0]); i++ {
+			out[int64(i)+padding[0]] = x.data[i]
 		}
-
-		if len(t.shape) != rank {
-			return nil, fmt.Errorf("tensor: concat tensor %d rank %d does not match rank %d", i, len(t.shape), rank)
-		}
-
-		for d := range rank {
-			if d == dim {
-				continue
-			}
-
-			if t.shape[d] != first.shape[d] {
-				return nil, fmt.Errorf("tensor: concat tensor %d shape %v does not match base shape %v on dim %d", i, t.shape, first.shape, d)
+	case 2:
+		for i := 0; i < int(x.shape[0]); i++ {
+			for j := 0; j < int(x.shape[1]); j++ {
+				out[(int64(i)+padding[0])*outShape[1]+int64(j)+padding[2]] = x.data[int64(i)*x.shape[1]+int64(j)]
 			}
 		}
-
-		outShape[dim] += t.shape[dim]
+	case 3:
+		for i := 0; i < int(x.shape[0]); i++ {
+			for j := 0; j < int(x.shape[1]); j++ {
+				for k := 0; k < int(x.shape[2]); k++ {
+					out[((int64(i)+padding[0])*outShape[1]+int64(j)+padding[2])*outShape[2]+int64(k)+padding[3]] = x.data[int64(i)*x.shape[1]*x.shape[2]+int64(j)*x.shape[2]+int64(k)]
+				}
+			}
+		}
+	case 4:
+		for i := 0; i < int(x.shape[0]); i++ {
+			for j := 0; j < int(x.shape[1]); j++ {
+				for k := 0; k < int(x.shape[2]); k++ {
+					for l := 0; l < int(x.shape[3]); l++ {
+						out[(((int64(i)+padding[0])*outShape[1]+int64(j)+padding[2])*outShape[2]+int64(k)+padding[3])*outShape[3]+int64(l)+padding[4]] = x.data[(int64(i)*x.shape[1]+int64(j))*x.shape[2]*x.shape[3]+int64(j)*x.shape[2]*x.shape[3]+int64(k)*x.shape[3]+int64(l)]
+					}
+				}
+			}
+		}
+	default:
+		return nil, fmt.Errorf("tensor: pad supports rank 1-4, got rank %d", x.Rank())
 	}
 
-	out, err := Zeros(outShape)
+	return NewOwned(out, outShape), nil
+}
+
+// Roll rolls tensor elements along a given axis by shift positions.
+func Roll(x *Tensor, axis, shift int) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: roll requires non-nil x")
+	}
+	if x.Rank() == 0 {
+		return x.Clone(), nil
+	}
+
+	dim, err := normalizeDim(axis, x.Rank())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("tensor: roll: %w", err)
 	}
 
-	inner := int64(1)
-	for i := dim + 1; i < rank; i++ {
-		inner *= outShape[i]
+	axisSize := int(x.shape[dim])
+	if axisSize == 0 {
+		return x.Clone(), nil
 	}
 
-	outer := int64(1)
-	for i := range dim {
-		outer *= outShape[i]
+	shift = ((shift % axisSize) + axisSize) % axisSize
+	if shift == 0 {
+		return x.Clone(), nil
 	}
 
-	outDim := outShape[dim]
+	out := make([]float32, len(x.data))
+	stride := strideFromDim(x.shape, dim)
 
-	for o := range outer {
-		writePos := int64(0)
+	for i := range x.data {
+		pos := int64(i) / stride % int64(axisSize)
+		srcPos := (pos - int64(shift) + int64(axisSize)) % int64(axisSize)
+		srcIdx := int64(i) - pos*stride + srcPos*stride
+		out[i] = x.data[srcIdx]
+	}
 
-		for _, t := range tensors {
-			span := t.shape[dim] * inner
-			srcBase := o * t.shape[dim] * inner
-			dstBase := o*outDim*inner + writePos
-			copy(out.data[dstBase:dstBase+span], t.data[srcBase:srcBase+span])
-			writePos += span
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Shift shifts tensor elements along an axis by shift positions.
+func Shift(x *Tensor, axis, shift int, fillValue float32) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: shift requires non-nil x")
+	}
+	if x.Rank() == 0 {
+		return x.Clone(), nil
+	}
+
+	dim, err := normalizeDim(axis, x.Rank())
+	if err != nil {
+		return nil, fmt.Errorf("tensor: shift: %w", err)
+	}
+
+	axisSize := int(x.shape[dim])
+	if axisSize == 0 {
+		return x.Clone(), nil
+	}
+
+	out := make([]float32, len(x.data))
+	for i := range out {
+		out[i] = fillValue
+	}
+
+	stride := strideFromDim(x.shape, dim)
+
+	for i := range x.data {
+		pos := int64(i) / stride % int64(axisSize)
+		srcPos := pos - int64(shift)
+		if srcPos >= 0 && srcPos < int64(axisSize) {
+			srcIdx := int64(i) - pos*stride + srcPos*stride
+			out[i] = x.data[srcIdx]
 		}
 	}
 
-	return out, nil
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Flip reverses the order of elements along the given axis.
+func Flip(x *Tensor, axis int) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: flip requires non-nil x")
+	}
+	if x.Rank() == 0 {
+		return x.Clone(), nil
+	}
+
+	dim, err := normalizeDim(axis, x.Rank())
+	if err != nil {
+		return nil, fmt.Errorf("tensor: flip: %w", err)
+	}
+
+	axisSize := int(x.shape[dim])
+	if axisSize <= 1 {
+		return x.Clone(), nil
+	}
+
+	out := make([]float32, len(x.data))
+	stride := strideFromDim(x.shape, dim)
+
+	for i := range x.data {
+		pos := int64(i) / stride % int64(axisSize)
+		srcPos := axisSize - 1 - int(pos)
+		srcIdx := int64(i) - pos*stride + int64(srcPos)*stride
+		out[i] = x.data[srcIdx]
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Reverse reverses the order of elements along all axes.
+func Reverse(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: reverse requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+
+	for i := range x.data {
+		idx := int64(i)
+		srcIdx := int64(0)
+		multiplier := int64(1)
+		for d := x.Rank() - 1; d >= 0; d-- {
+			dimSize := x.shape[d]
+			pos := idx / multiplier % dimSize
+			srcPos := dimSize - 1 - pos
+			srcIdx += srcPos * multiplier
+			multiplier *= dimSize
+		}
+		out[i] = x.data[srcIdx]
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// OneHot converts integer indices to one-hot encoded vectors.
+// x is [N] integer indices, numClasses is the number of classes.
+// Output is [N, numClasses] where out[i, x[i]] = 1 and others = 0.
+func OneHot(x *Tensor, numClasses int) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: onehot requires non-nil x")
+	}
+	if x.Rank() != 1 {
+		return nil, fmt.Errorf("tensor: onehot requires rank 1 input [N], got rank %d", x.Rank())
+	}
+
+	N := int(x.shape[0])
+	out := make([]float32, N*numClasses)
+
+	for i := 0; i < N; i++ {
+		idx := int(x.data[i])
+		if idx < 0 || idx >= numClasses {
+			return nil, fmt.Errorf("tensor: onehot index %d out of range [0,%d)", idx, numClasses)
+		}
+		out[i*numClasses+idx] = 1.0
+	}
+
+	return NewOwned(out, []int64{int64(N), int64(numClasses)}), nil
 }

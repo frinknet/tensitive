@@ -306,3 +306,110 @@ func RegionalCrossAttn8(Q *Tensor, KSlots, VSlots map[int][]*Tensor, maskPyramid
 
 	return NewOwned(out, []int64{int64(N), int64(Tq), int64(d)}), nil
 }
+
+// CausalMask creates a causal (lower-triangular) attention mask:
+// mask[i, j] = 1 if j <= i, else 0. Shape [1, T, T].
+func CausalMask(T int) *Tensor {
+	out := make([]float32, T*T)
+	for i := 0; i < T; i++ {
+		for j := 0; j <= i; j++ {
+			out[i*T+j] = 1.0
+		}
+	}
+	return NewOwned(out, []int64{1, int64(T), int64(T), 1})
+}
+
+// SlidingWindowMask creates a sliding-window attention mask:
+// mask[i, j] = 1 if |i - j| <= windowSize, else 0. Shape [1, T, T].
+func SlidingWindowMask(T, windowSize int) *Tensor {
+	out := make([]float32, T*T)
+	for i := 0; i < T; i++ {
+		for j := 0; j < T; j++ {
+			if absInt(i-j) <= windowSize {
+				out[i*T+j] = 1.0
+			}
+		}
+	}
+	return NewOwned(out, []int64{1, int64(T), int64(T), 1})
+}
+
+// RoPE1D applies 1D Rotary Position Embeddings to query/key tensors.
+// x is [N, T, D] where D must be even. Positions are 0..T-1.
+// Each pair of dimensions (2k, 2k+1) is rotated by angle = pos * theta_k
+// where theta_k = 10000^(-2k/D).
+func RoPE1D(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: rope1d requires non-nil x")
+	}
+	if x.Rank() != 3 {
+		return nil, fmt.Errorf("tensor: rope1d requires rank 3 [N, T, D], got rank %d", x.Rank())
+	}
+
+	N := int(x.shape[0])
+	T := int(x.shape[1])
+	D := int(x.shape[2])
+
+	if D%2 != 0 {
+		return nil, fmt.Errorf("tensor: rope1d requires even D, got %d", D)
+	}
+
+	out := make([]float32, len(x.data))
+	copy(out, x.data)
+
+	for n := 0; n < N; n++ {
+		for t := 0; t < T; t++ {
+			for k := 0; k < D/2; k++ {
+				theta := float64(t) / math.Pow(10000.0, 2.0*float64(k)/float64(D))
+				sin, cos := math.Sincos(theta)
+
+				idx0 := (n*T+t)*D + 2*k
+				idx1 := idx0 + 1
+
+				x0 := x.data[idx0]
+				x1 := x.data[idx1]
+
+				out[idx0] = float32(float64(x0)*cos - float64(x1)*sin)
+				out[idx1] = float32(float64(x0)*sin + float64(x1)*cos)
+			}
+		}
+	}
+
+	return NewOwned(out, []int64{int64(N), int64(T), int64(D)}), nil
+}
+
+// ALiBi adds ALiBi (Attention with Linear Biases) to attention scores.
+// alibi[i, j] = -m * |i - j| where m is the slope.
+// scores is [N, T, T] (QK^T/sqrt(d)). Returns scores + alibi.
+// mStart is the bias slope applied to all positions.
+func ALiBi(scores *Tensor, mStart float32) (*Tensor, error) {
+	if scores == nil {
+		return nil, errors.New("tensor: alibi requires non-nil scores")
+	}
+	if scores.Rank() != 3 {
+		return nil, fmt.Errorf("tensor: alibi requires rank 3 scores [N, T, T], got rank %d", scores.Rank())
+	}
+
+	N := int(scores.shape[0])
+	T := int(scores.shape[1])
+
+	out := make([]float32, len(scores.data))
+	copy(out, scores.data)
+
+	for n := 0; n < N; n++ {
+		for i := 0; i < T; i++ {
+			for j := 0; j < T; j++ {
+				idx := (n*T+i)*T + j
+				out[idx] -= mStart * float32(absInt(i-j))
+			}
+		}
+	}
+
+	return NewOwned(out, []int64{int64(N), int64(T), int64(T)}), nil
+}
+
+func absInt(a int) int {
+	if a < 0 {
+		return -a
+	}
+	return a
+}

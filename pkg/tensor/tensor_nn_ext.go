@@ -167,3 +167,164 @@ func LCMStep(x0Pred, eps *Tensor, alpha, sigma float32) (*Tensor, error) {
 	copy(outShape, x0Pred.shape)
 	return NewOwned(out, outShape), nil
 }
+
+// ReLU applies the rectified linear unit: max(0, x) element-wise.
+func ReLU(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: relu requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		if v > 0 {
+			out[i] = v
+		}
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// LeakyReLU applies max(0, x) + alpha * min(0, x) element-wise.
+func LeakyReLU(x *Tensor, alpha float32) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: leaky relu requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		if v > 0 {
+			out[i] = v
+		} else {
+			out[i] = alpha * v
+		}
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// GELU applies the Gaussian Error Linear Unit element-wise (tanh approximation).
+func GELU(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: gelu requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		af := float64(v)
+		inner := 0.7978845608028654 * (af + 0.044715*af*af*af)
+		out[i] = float32(0.5 * af * (1.0 + math.Tanh(inner)))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// SiLU (Swish) applies x * sigmoid(x) element-wise.
+func SiLU(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: silu requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		vf := float64(v)
+		out[i] = float32(vf / (1.0 + math.Exp(-vf)))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Mish applies x * tanh(softplus(x)) element-wise.
+func Mish(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: mish requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		vf := float64(v)
+		softplus := math.Log(1.0 + math.Exp(vf))
+		out[i] = float32(vf * math.Tanh(softplus))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Sigmoid applies the logistic sigmoid: 1 / (1 + exp(-x)) element-wise.
+func Sigmoid(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: sigmoid requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		vf := float64(v)
+		out[i] = float32(1.0 / (1.0 + math.Exp(-vf)))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Tanh applies the hyperbolic tangent element-wise.
+func Tanh(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: tanh requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		out[i] = float32(math.Tanh(float64(v)))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// Softplus applies log(1 + exp(x)) element-wise.
+func Softplus(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: softplus requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		vf := float64(v)
+		out[i] = float32(math.Log(1.0 + math.Exp(vf)))
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}
+
+// SquaredReLU applies ReLU(x)^2 element-wise.
+func SquaredReLU(x *Tensor) (*Tensor, error) {
+	if x == nil {
+		return nil, errors.New("tensor: squared relu requires non-nil x")
+	}
+
+	out := make([]float32, len(x.data))
+	for i, v := range x.data {
+		if v > 0 {
+			out[i] = v * v
+		} else {
+			out[i] = 0
+		}
+	}
+
+	outShape := make([]int64, x.Rank())
+	copy(outShape, x.shape)
+	return NewOwned(out, outShape), nil
+}

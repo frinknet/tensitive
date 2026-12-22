@@ -202,3 +202,113 @@ func TestRegionalCrossAttn8(t *testing.T) {
 		t.Fatalf("out[1]=%v, want 10", out.data[1])
 	}
 }
+
+func TestCausalMask(t *testing.T) {
+	m := CausalMask(4)
+
+	if len(m.shape) != 4 || m.shape[0] != 1 || m.shape[1] != 4 || m.shape[2] != 4 || m.shape[3] != 1 {
+		t.Fatalf("expected [1,4,4,1], got %v", m.shape)
+	}
+
+	// Lower triangular including diagonal
+	exp := []float32{
+		1, 0, 0, 0,
+		1, 1, 0, 0,
+		1, 1, 1, 0,
+		1, 1, 1, 1,
+	}
+	for i, v := range exp {
+		if math.Abs(float64(m.data[i]-v)) > 1e-5 {
+			t.Fatalf("mask[%d]=%v, want %v", i, m.data[i], v)
+		}
+	}
+}
+
+func TestSlidingWindowMask(t *testing.T) {
+	// Window size 1 on T=4: each position attends to itself and immediate neighbors
+	m := SlidingWindowMask(4, 1)
+
+	if len(m.shape) != 4 || m.shape[0] != 1 || m.shape[1] != 4 || m.shape[2] != 4 || m.shape[3] != 1 {
+		t.Fatalf("expected [1,4,4,1], got %v", m.shape)
+	}
+
+	exp := []float32{
+		1, 1, 0, 0,
+		1, 1, 1, 0,
+		0, 1, 1, 1,
+		0, 0, 1, 1,
+	}
+	for i, v := range exp {
+		if math.Abs(float64(m.data[i]-v)) > 1e-5 {
+			t.Fatalf("mask[%d]=%v, want %v", i, m.data[i], v)
+		}
+	}
+}
+
+func TestRoPE1D(t *testing.T) {
+	// Input [1, 2, 4] - two tokens, 4 dims each
+	x := []float32{
+		1, 0, 0, 0,   // t=0
+		0, 1, 0, 0,   // t=1
+	}
+	xT := NewOwned(x, []int64{1, 2, 4})
+
+	out, err := RoPE1D(xT)
+	if err != nil {
+		t.Fatalf("RoPE1D: %v", err)
+	}
+
+	if len(out.shape) != 3 || out.shape[0] != 1 || out.shape[1] != 2 || out.shape[2] != 4 {
+		t.Fatalf("expected [1,2,4], got %v", out.shape)
+	}
+
+	// For t=0: theta=0, cos=1, sin=0 -> output unchanged
+	// k=0: theta=0 -> [1, 0] -> [1, 0]
+	// k=1: theta=0 -> [0, 0] -> [0, 0]
+	// So out[0:4] should equal [1, 0, 0, 0]
+	if math.Abs(float64(out.data[0]-1)) > 1e-5 {
+		t.Fatalf("out[0]=%v, want 1", out.data[0])
+	}
+	if math.Abs(float64(out.data[1]-0)) > 1e-5 {
+		t.Fatalf("out[1]=%v, want 0", out.data[1])
+	}
+
+	// For t=1: k=0: theta=1/10000^(0/4)=1/1=1 -> cos(1), sin(1)
+	//   x0=0, x1=1 -> out0 = 0*cos(1) - 1*sin(1) = -sin(1)
+	//   out1 = 0*sin(1) + 1*cos(1) = cos(1)
+	exp0 := -math.Sin(1)
+	exp1 := math.Cos(1)
+	if math.Abs(float64(out.data[4])-exp0) > 1e-5 {
+		t.Fatalf("out[4]=%v, want ~%v", out.data[4], exp0)
+	}
+	if math.Abs(float64(out.data[5])-exp1) > 1e-5 {
+		t.Fatalf("out[5]=%v, want ~%v", out.data[5], exp1)
+	}
+}
+
+func TestALiBi(t *testing.T) {
+	// Scores [1, 3, 3] - all zeros
+	scores := []float32{0, 0, 0, 0, 0, 0, 0, 0, 0}
+	scoresT := NewOwned(scores, []int64{1, 3, 3})
+
+	// mStart=1.0
+	//   [0, -1, -2]
+	//   [-1, 0, -1]
+	//   [-2, -1, 0]
+	out, err := ALiBi(scoresT, 1.0)
+	if err != nil {
+		t.Fatalf("ALiBi: %v", err)
+	}
+
+	if len(out.shape) != 3 || out.shape[0] != 1 || out.shape[1] != 3 || out.shape[2] != 3 {
+		t.Fatalf("expected [1,3,3], got %v", out.shape)
+	}
+
+	exp := []float32{0, -1, -2, -1, 0, -1, -2, -1, 0}
+	for i, v := range exp {
+		if math.Abs(float64(out.data[i]-v)) > 1e-5 {
+			t.Fatalf("alibi[%d]=%v, want %v", i, out.data[i], v)
+		}
+	}
+}
+

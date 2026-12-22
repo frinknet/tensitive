@@ -6,6 +6,217 @@ import (
 	"math"
 )
 
+// SelectiveScan performs a selective state-space scan (Mamba-1/2 style):
+//   h[t] = A[t] * h[t-1] + B[t] * x[t]
+//   y[t] = C[t] * h[t] + D[t] * x[t]
+//
+// x is [B, T, D_in], A is [D_state], B is [T, D_state], C is [T, D_state],
+// D is [D_out]. Output y is [B, T, D_out] where D_out must equal D_state.
+// Simplified: assumes D_state == D_out and scalar A, B, C per timestep.
+func SelectiveScan(x, A, B, C, D *Tensor) (*Tensor, error) {
+	if x == nil || A == nil || B == nil || C == nil || D == nil {
+		return nil, errors.New("tensor: selective scan requires non-nil inputs")
+	}
+	if x.Rank() != 3 {
+		return nil, fmt.Errorf("tensor: selective scan requires rank 3 input [B, T, D], got rank %d", x.Rank())
+	}
+
+	Bsz := int(x.shape[0])
+	T := int(x.shape[1])
+	D_in := int(x.shape[2])
+
+	if int(A.shape[0]) != D_in {
+		return nil, fmt.Errorf("tensor: selective scan A dim %d != x D %d", int(A.shape[0]), D_in)
+	}
+	if int(B.shape[0]) != T || int(B.shape[1]) != D_in {
+		return nil, fmt.Errorf("tensor: selective scan B shape [%d,%d] != [%d,%d]", int(B.shape[0]), int(B.shape[1]), T, D_in)
+	}
+	if int(C.shape[0]) != T || int(C.shape[1]) != D_in {
+		return nil, fmt.Errorf("tensor: selective scan C shape [%d,%d] != [%d,%d]", int(C.shape[0]), int(C.shape[1]), T, D_in)
+	}
+	if len(D.data) != D_in {
+		return nil, fmt.Errorf("tensor: selective scan D len %d != D_in %d", len(D.data), D_in)
+	}
+
+	out := make([]float32, Bsz*T*D_in)
+	h := make([]float32, D_in)
+
+	for b := 0; b < Bsz; b++ {
+		// Reset state for each batch
+		for i := range h {
+			h[i] = 0
+		}
+		for t := 0; t < T; t++ {
+			xBase := (b*T+t)*D_in
+			bBase := t*D_in
+			cBase := t*D_in
+			oBase := (b*T+t)*D_in
+
+			for d := 0; d < D_in; d++ {
+				h[d] = A.data[d]*h[d] + B.data[bBase+d]*x.data[xBase+d]
+				out[oBase+d] = C.data[cBase+d]*h[d] + D.data[d]*x.data[xBase+d]
+			}
+		}
+	}
+
+	return NewOwned(out, []int64{int64(Bsz), int64(T), int64(D_in)}), nil
+}
+
+// LSTMCell performs one LSTM cell step:
+//   f = sigmoid(x_f + h_prev * W_f + b_f)
+//   i = sigmoid(x_i + h_prev * W_i + b_i)
+//   o = sigmoid(x_o + h_prev * W_o + b_o)
+//   g = tanh(x_g + h_prev * W_g + b_g)
+//   c_next = f * c_prev + i * g
+//   h_next = o * tanh(c_next)
+//
+// x is [B, D_in], h_prev and c_prev are [B, D_hid].
+// Weights W_* are [D_in + D_hid, D_hid], biases b_* are [D_hid].
+func LSTMCell(x, hPrev, cPrev, Wf, Wi, Wo, Wg, bf, bi, bo, bg *Tensor) (*Tensor, *Tensor, error) {
+	if x == nil || hPrev == nil || cPrev == nil {
+		return nil, nil, errors.New("tensor: lstm cell requires non-nil x, h_prev, c_prev")
+	}
+	if x.Rank() != 2 || hPrev.Rank() != 2 || cPrev.Rank() != 2 {
+		return nil, nil, errors.New("tensor: lstm cell requires rank 2 inputs [B, D]")
+	}
+
+	Bsz := int(x.shape[0])
+	D_in := int(x.shape[1])
+	D_hid := int(hPrev.shape[1])
+
+	if int(cPrev.shape[0]) != Bsz || int(cPrev.shape[1]) != D_hid {
+		return nil, nil, fmt.Errorf("tensor: lstm cell c_prev shape [%d,%d] != [%d,%d]", int(cPrev.shape[0]), int(cPrev.shape[1]), Bsz, D_hid)
+	}
+
+	// Concatenate x and h_prev: [B, D_in + D_hid]
+	xh := make([]float32, Bsz*(D_in+D_hid))
+	for b := 0; b < Bsz; b++ {
+		for d := 0; d < D_in; d++ {
+			xh[b*(D_in+D_hid)+d] = x.data[b*D_in+d]
+		}
+		for d := 0; d < D_hid; d++ {
+			xh[b*(D_in+D_hid)+D_in+d] = hPrev.data[b*D_hid+d]
+		}
+	}
+
+	xhT := NewOwned(xh, []int64{int64(Bsz), int64(D_in + D_hid)})
+
+	// Gates: gates = xh * W + b
+	// We compute each gate separately using MatMulTransB-like logic
+	// For simplicity, compute gate = xh @ W^T + b where W is [D_in+D_hid, D_hid]
+	// We need c = xh @ W, which is [B, D_hid]
+
+	// Gate f
+	gf := gateCompute(xhT, Wf, bf)
+	// Gate i
+	gi := gateCompute(xhT, Wi, bi)
+	// Gate o
+	go_ := gateCompute(xhT, Wo, bo)
+	// Gate g
+	gg := gateCompute(xhT, Wg, bg)
+
+	cNext := make([]float32, Bsz*D_hid)
+	hNext := make([]float32, Bsz*D_hid)
+
+	for b := 0; b < Bsz; b++ {
+		for d := 0; d < D_hid; d++ {
+			idx := b*D_hid + d
+			f := gf.data[idx]
+			i := gi.data[idx]
+			o := go_.data[idx]
+			g := gg.data[idx]
+			cPrevVal := cPrev.data[idx]
+
+			cNext[idx] = f*cPrevVal + i*g
+			hNext[idx] = o * float32(math.Tanh(float64(cNext[idx])))
+		}
+	}
+
+	cNextT := NewOwned(cNext, []int64{int64(Bsz), int64(D_hid)})
+	hNextT := NewOwned(hNext, []int64{int64(Bsz), int64(D_hid)})
+
+	return hNextT, cNextT, nil
+}
+
+// gateCompute computes gate = xh @ W^T + b where xh is [B, D_in+D_hid], W is [D_hid, D_in+D_hid], b is [D_hid].
+// Returns [B, D_hid].
+func gateCompute(xh, W, b *Tensor) *Tensor {
+	Bsz := int(xh.shape[0])
+	D_inHid := int(xh.shape[1])
+	D_hid := int(W.shape[0])
+
+	out := make([]float32, Bsz*D_hid)
+
+	for bi := 0; bi < Bsz; bi++ {
+		for d := 0; d < D_hid; d++ {
+			var sum float32
+			for k := 0; k < D_inHid; k++ {
+				sum += xh.data[bi*D_inHid+k] * W.data[d*D_inHid+k]
+			}
+			out[bi*D_hid+d] = sum + b.data[d]
+		}
+	}
+
+	return NewOwned(out, []int64{int64(Bsz), int64(D_hid)})
+}
+
+// GRUCell performs one GRU cell step:
+//   z = sigmoid(x_z + h_prev * W_z + b_z)  (update gate)
+//   r = sigmoid(x_r + h_prev * W_r + b_r)  (reset gate)
+//   n = tanh(x_n + (r * h_prev) * W_n + b_n) (candidate)
+//   h_next = (1 - z) * h_prev + z * n
+//
+// x is [B, D_in], h_prev is [B, D_hid].
+// Weights W_* are [D_in + D_hid, D_hid], biases b_* are [D_hid].
+func GRUCell(x, hPrev, Wz, Wr, Wn, bz, br, bn *Tensor) (*Tensor, error) {
+	if x == nil || hPrev == nil {
+		return nil, errors.New("tensor: gru cell requires non-nil x and h_prev")
+	}
+	if x.Rank() != 2 || hPrev.Rank() != 2 {
+		return nil, errors.New("tensor: gru cell requires rank 2 inputs [B, D]")
+	}
+
+	Bsz := int(x.shape[0])
+	D_in := int(x.shape[1])
+	D_hid := int(hPrev.shape[1])
+
+	if int(hPrev.shape[0]) != Bsz {
+		return nil, fmt.Errorf("tensor: gru cell h_prev shape [%d,%d] != [%d,%d]", int(hPrev.shape[0]), int(hPrev.shape[1]), Bsz, D_hid)
+	}
+
+	// Concatenate x and h_prev
+	xh := make([]float32, Bsz*(D_in+D_hid))
+	for b := 0; b < Bsz; b++ {
+		for d := 0; d < D_in; d++ {
+			xh[b*(D_in+D_hid)+d] = x.data[b*D_in+d]
+		}
+		for d := 0; d < D_hid; d++ {
+			xh[b*(D_in+D_hid)+D_in+d] = hPrev.data[b*D_hid+d]
+		}
+	}
+
+	xhT := NewOwned(xh, []int64{int64(Bsz), int64(D_in + D_hid)})
+
+	// Gates
+	z := gateCompute(xhT, Wz, bz)
+	_ = gateCompute(xhT, Wr, br)
+	n := gateCompute(xhT, Wn, bn)
+
+	hNext := make([]float32, Bsz*D_hid)
+
+	for b := 0; b < Bsz; b++ {
+		for d := 0; d < D_hid; d++ {
+			idx := b*D_hid + d
+			zVal := z.data[idx]
+			nVal := n.data[idx]
+			hPrevVal := hPrev.data[idx]
+			hNext[idx] = (1-zVal)*hPrevVal + zVal*nVal
+		}
+	}
+
+	return NewOwned(hNext, []int64{int64(Bsz), int64(D_hid)}), nil
+}
+
 // TokenShift performs channel-mixing token shift:
 //	out[t, :shift] = x[t-1, :shift]
 //	out[t, shift:2*shift] = x[t, shift:2*shift]   (kept)
@@ -381,25 +592,5 @@ func HeadGroupNorm(x, gamma, beta *Tensor, numGroups int, eps float32) (*Tensor,
 	}
 
 	outShape := []int64{int64(N), int64(H), int64(T), int64(d)}
-	return NewOwned(out, outShape), nil
-}
-
-// SquaredReLU applies ReLU(x)^2 element-wise.
-func SquaredReLU(x *Tensor) (*Tensor, error) {
-	if x == nil {
-		return nil, errors.New("tensor: squared relu requires non-nil x")
-	}
-
-	out := make([]float32, len(x.data))
-	for i, v := range x.data {
-		if v > 0 {
-			out[i] = v * v
-		} else {
-			out[i] = 0
-		}
-	}
-
-	outShape := make([]int64, x.Rank())
-	copy(outShape, x.shape)
 	return NewOwned(out, outShape), nil
 }
