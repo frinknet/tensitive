@@ -1,0 +1,10 @@
+AGENTS.md
+BACKLOG.md
+HANDOFF.md
+*.swp
+*.swo
+*~
+.env
+assets/
+tensitive
+test/output/
