@@ -3,7 +3,6 @@ package tensor
 import (
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 )
 
@@ -58,7 +57,7 @@ var randCounter uint32 = 0x9E3779B9
 
 func randFloat() float32 {
 	randCounter = randCounter*1664525 + 1013904223
-	return float32((randCounter >> 8) & 0xFFFFFF) / float32(1<<24)
+	return float32((randCounter>>8)&0xFFFFFF) / float32(1<<24)
 }
 
 // ---------- TopP ----------
@@ -194,7 +193,6 @@ func BeamSearchStep(probs *Tensor, beams int, prev []BeamCandidate) ([]BeamCandi
 		return nil, fmt.Errorf("tensor: beam search step beams must be positive, got %d", beams)
 	}
 
-	B := int(probs.shape[0])
 	V := int(probs.shape[1])
 
 	var candidates []BeamCandidate
