@@ -12,23 +12,49 @@ for shared tensor math across mobile, desktop, and WASM.
 
 ```
 tensitive/
-├── tensitive.go          # root facade package
-├── go.mod                # module tensitive (go 1.22, golang.org/x/sys/cpu)
-├── pkg/tensor/           # tensor math: Axpy, DotProduct, MatMulTransB,
-│                         # Softmax, LayerNorm, MatMul, layout ops, Conv2D,
-│                         # attention masking, RWKV ops, GroupNorm, GEGLU
-│                         │   ├── tensor_conv2d.go   (Conv2D_NHWC, UpsampleNearest2x, PixelShuffle2x)
-│                         │   ├── tensor_attn_mask.go (BuildMaskPyramid, ScaledDotProductAttn, RegionalCrossAttn8)
-│                         │   ├── tensor_nn_ext.go    (GroupNorm, GEGLU, ParamFreeSigmoidAttn, LCMStep)
-│                         │   └── tensor_rwkv.go      (TokenShift, WKVDecay, WKV6/WKV7, HeadGroupNorm, SquaredReLU)
-├── pkg/safetensors/      # read/write .safetensors checkpoints
-├── pkg/binmap/           # mmap-friendly tensor archive (text header + blob)
-├── pkg/unjail/           # WASM jailbreak: js(ptr, len) import for WebGPU
-├── cmd/tensitive/        # `tensitive pack` CLI: safetensors -> .binmap
-├── www/                  # Caddyfile, app.html, loadWASM.js (verbatim jaclibc)
-├── spec.md               # aspirational target
-├── BACKLOG.md            # open gaps
-└── AGENTS.md             # local working rules
+├── tensible.go          # Root facade package — re-exports tensor API
+├── go.mod               # module tensitive (go 1.22, golang.org/x/sys/cpu)
+├── pkg/tensor/          # Tensor math library
+│   ├── tensor.go        # Tensor struct (shape + data), constructors
+│   ├── tensor_runtime.go# ParallelRange worker pool
+│   ├── tensor_util.go   # ShapeElemCount, normalizeDim, computeStrides
+│   ├── tensor_axpy.go   # Axpy
+│   ├── tensor_dot.go    # DotProduct
+│   ├── tensor_gemm.go   # MatMulTransB, OuterProduct, Gemv, QuantizedMatMul, MatMulTernary
+│   ├── tensor_nn_ops.go # Softmax, LayerNorm, MatMul (batched)
+│   ├── tensor_nn_ext.go # GroupNorm, GEGLU, ParamFreeSigmoidAttn, LCMStep, ReLU, LeakyReLU, Silu, Mish, Sigmoid, Tanh, Softplus, SquaredReLU
+│   ├── tensor_shape_ops.go # Narrow, Gather, Transpose, Concat, Pad, Roll, Shift, Flip, Reverse, OneHot
+│   ├── tensor_conv2d.go # Conv2D_NHWC, UpsampleNearest2x, PixelShuffle2x
+│   ├── tensor_rwkv.go   # TokenShift, WKVDecay, WKV6, WKV7, HeadGroupNorm, SquaredReLU, SelectiveScan, LSTMCell, GRUCell
+│   ├── tensor_axpy_amd64.go   //go:build amd64
+│   ├── tensor_dot_amd64.go  //go:build amd64
+│   ├── tensor_gemm_amd64.go //go:build amd64
+│   ├── tensor_axpy_amd64.s  # AVX2 axpyF32AVX2 kernel
+│   ├── tensor_dot_amd64.s   # AVX2 dotF32AVX2 kernel
+│   ├── tensor_gemm_amd64.s  # AVX2 gemm4x4AVX2, gemm1x4AVX2 kernels
+│   ├── tensor_axpy_arm64.go //go:build arm64
+│   ├── tensor_dot_arm64.go  //go:build arm64
+│   ├── tensor_gemm_arm64.go //go:build arm64
+│   ├── tensor_axpy_arm64.s  # NEON axpyF32NEON kernel
+│   ├── tensor_dot_arm64.s   # NEON dotF32NEON kernel
+│   └── tensor_gemm_arm64.s  # NEON gemm4x4NEON, gemm1x4NEON kernels
+├── pkg/safetensors/          # Read/write .safetensors checkpoints
+├── pkg/binmap/               # mmap-friendly tensor archive (text header + binary blob)
+├── pkg/gpu/                  # GPU compute interface (Device/Buffer) + wasm jailbreak + native stub
+│   ├── gpu.go                # Device/Buffer interfaces
+│   ├── gpu_js.go             //go:build js — wasm jailbreak via js(p, l, ...)
+│   └── gpu_native.go         //go:build !js — native stub
+├── pkg/unjail/               # WASM jailbreak helper (Go-side Jailbreak helper calling js import)
+├── cmd/tensitive/            # `tensitive pack` CLI — safetensors → .binmap (int8/int4/f32)
+├── www/                      # Caddyfile, app.html, loadWASM.js (verbatim jaclibc loader)
+├── test/unit.sh              # Unit test harness
+├── test/e2e.sh               # End-to-end test harness
+├── spec.md                   # Aspirational target
+├── BACKLOG.md                # Open gaps; stale entries are bugs
+├── AGENTS.md                 # Local working rules
+├── LICENSE                   # MIT
+├── NOTICE                    # License notice
+└── Dockerfile                # Multi-stage build (caddy builder, scratch output)
 ```
 
 ## Build
@@ -61,11 +87,16 @@ docker run --rm -v "$PWD":/src -w /src golang:1.22-alpine go test ./...
 |-----|---------|
 | (none) | Zero-conf: GPU probed lazily, CPU fallback |
 | `nogpu` | CPU only — GPU probing returns `ErrGPUNotAvailable` |
+| `nocpu` | GPU required — panics if no GPU device available |
 
 ```sh
 # CPU only
 docker run --rm -v "$PWD":/src -w /src golang:1.22-alpine \
   go build -tags nogpu ./...
+
+# GPU required (no CPU fallback)
+docker run --rm -v "$PWD":/src -w /src golang:1.22-alpine \
+  go build -tags nocpu ./...
 ```
 
 GPU acceleration on wasm uses the `unjail` jailbreak pattern (verbatim
@@ -106,7 +137,7 @@ See `www/Caddyfile`, `www/app.html`, `www/loadWASM.js`.
 ## Platforms
 
 | Target | Build tag | Kernels |
-|--------|-----------|---------|
+|---|---|---|
 | amd64 | `amd64` | AVX2+FMA assembly (axpy, dot, gemm) |
 | arm64 | `arm64` | NEON assembly (axpy, dot, gemm) |
 | wasm / other | `!amd64 && !arm64` | portable Go loops |
