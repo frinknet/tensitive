@@ -174,6 +174,21 @@ func ReLU(x *Tensor) (*Tensor, error) {
 		return nil, errors.New("tensor: relu requires non-nil x")
 	}
 
+	if !GPUAvailable() {
+		return reluCPU(x)
+	}
+
+	out := make([]float32, len(x.data))
+	if err := pointwiseF32GPU(x.data, out, 0); err == nil {
+		outShape := make([]int64, x.Rank())
+		copy(outShape, x.shape)
+		return NewOwned(out, outShape), nil
+	}
+
+	return reluCPU(x)
+}
+
+func reluCPU(x *Tensor) (*Tensor, error) {
 	out := make([]float32, len(x.data))
 	for i, v := range x.data {
 		if v > 0 {
@@ -212,6 +227,21 @@ func GELU(x *Tensor) (*Tensor, error) {
 		return nil, errors.New("tensor: gelu requires non-nil x")
 	}
 
+	if !GPUAvailable() {
+		return geluCPU(x)
+	}
+
+	out := make([]float32, len(x.data))
+	if err := pointwiseF32GPU(x.data, out, 1); err == nil {
+		outShape := make([]int64, x.Rank())
+		copy(outShape, x.shape)
+		return NewOwned(out, outShape), nil
+	}
+
+	return geluCPU(x)
+}
+
+func geluCPU(x *Tensor) (*Tensor, error) {
 	out := make([]float32, len(x.data))
 	for i, v := range x.data {
 		af := float64(v)
@@ -230,6 +260,21 @@ func SiLU(x *Tensor) (*Tensor, error) {
 		return nil, errors.New("tensor: silu requires non-nil x")
 	}
 
+	if !GPUAvailable() {
+		return siluCPU(x)
+	}
+
+	out := make([]float32, len(x.data))
+	if err := pointwiseF32GPU(x.data, out, 2); err == nil {
+		outShape := make([]int64, x.Rank())
+		copy(outShape, x.shape)
+		return NewOwned(out, outShape), nil
+	}
+
+	return siluCPU(x)
+}
+
+func siluCPU(x *Tensor) (*Tensor, error) {
 	out := make([]float32, len(x.data))
 	for i, v := range x.data {
 		vf := float64(v)

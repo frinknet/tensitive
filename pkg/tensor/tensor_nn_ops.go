@@ -36,6 +36,16 @@ func Softmax(x *Tensor, dim int) (*Tensor, error) {
 		outer *= x.shape[i]
 	}
 
+	// GPU path: softmax along the last dimension (contiguous rows).
+	if dim == len(x.shape)-1 && GPUAvailable() {
+		out := make([]float32, len(x.data))
+		if err := softmaxF32GPU(x.data, out, int(outer), int(axis)); err == nil {
+			outShape := make([]int64, x.Rank())
+			copy(outShape, x.shape)
+			return NewOwned(out, outShape), nil
+		}
+	}
+
 	out := x.Clone()
 
 	for o := range outer {
@@ -110,6 +120,26 @@ func LayerNorm(x, weight, bias *Tensor, eps float32) (*Tensor, error) {
 	dd := int(d)
 
 	outer := len(x.data) / dd
+	// GPU path: normalize all rows at once, then apply weight/bias on CPU.
+	if GPUAvailable() {
+		gpuOut := make([]float32, len(x.data))
+		if err := layerNormF32GPU(x.data, gpuOut, outer, dd, eps); err == nil {
+			if weight != nil {
+				for i := range gpuOut {
+					gpuOut[i] *= weight.data[i%dd]
+				}
+			}
+			if bias != nil {
+				for i := range gpuOut {
+					gpuOut[i] += bias.data[i%dd]
+				}
+			}
+			outShape := make([]int64, x.Rank())
+			copy(outShape, x.shape)
+			return NewOwned(gpuOut, outShape), nil
+		}
+	}
+
 	for o := range outer {
 		start := o * dd
 		slice := out.data[start : start+dd]

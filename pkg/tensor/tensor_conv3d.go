@@ -52,53 +52,100 @@ func Conv3D(x, weight, bias *Tensor, sd, sh, sw, pd, ph, pw int) (*Tensor, error
 		return nil, fmt.Errorf("tensor: conv3d output dims too small: Dout=%d Hout=%d Wout=%d", Dout, Hout, Wout)
 	}
 
-	out := make([]float32, N*Dout*Hout*Wout*Cout)
+	// Build im2col matrix: [N*Dout*Hout*Wout, KD*KH*KW*Cin]
+	colRows := N * Dout * Hout * Wout
+	colCols := KD * KH * KW * Cin
+	col := make([]float32, colRows*colCols)
 
+	colIdx := 0
 	for n := 0; n < N; n++ {
 		for od := 0; od < Dout; od++ {
 			for oh := 0; oh < Hout; oh++ {
 				for ow := 0; ow < Wout; ow++ {
-					outBase := (((n*Dout+od)*Hout+oh)*Wout + ow) * Cout
-					for co := 0; co < Cout; co++ {
-						var acc float32
-						for kd := 0; kd < KD; kd++ {
-							id := od*sd + kd - pd
-							if id < 0 || id >= D {
+					for kd := 0; kd < KD; kd++ {
+						id := od*sd + kd - pd
+						if id < 0 || id >= D {
+							for kh := 0; kh < KH; kh++ {
+								for kw := 0; kw < KW; kw++ {
+									for ci := 0; ci < Cin; ci++ {
+										col[colIdx] = 0
+										colIdx++
+									}
+								}
+							}
+							continue
+						}
+						for kh := 0; kh < KH; kh++ {
+							ih := oh*sh + kh - ph
+							if ih < 0 || ih >= H {
+								for kw := 0; kw < KW; kw++ {
+									for ci := 0; ci < Cin; ci++ {
+										col[colIdx] = 0
+										colIdx++
+									}
+								}
 								continue
 							}
-							for kh := 0; kh < KH; kh++ {
-								ih := oh*sh + kh - ph
-								if ih < 0 || ih >= H {
+							for kw := 0; kw < KW; kw++ {
+								iw := ow*sw + kw - pw
+								if iw < 0 || iw >= W {
+									for ci := 0; ci < Cin; ci++ {
+										col[colIdx] = 0
+										colIdx++
+									}
 									continue
 								}
-								for kw := 0; kw < KW; kw++ {
-									iw := ow*sw + kw - pw
-									if iw < 0 || iw >= W {
-										continue
-									}
-									inBase := ((n*D+id)*H+ih)*W + iw
-									wBase := ((kd*KH+kh)*KW+kw)*Cin + co
-									for ci := 0; ci < Cin; ci++ {
-										acc += x.RawData()[inBase*Cin+ci] * weight.RawData()[wBase+ci*Cout+co]
-									}
+								base := ((n*D+id)*H+ih)*W + iw
+								for ci := 0; ci < Cin; ci++ {
+									col[colIdx] = x.data[base+ci]
+									colIdx++
 								}
 							}
 						}
-						out[outBase+co] = acc
 					}
 				}
 			}
 		}
 	}
 
-	// Add bias
-	if bias != nil {
-		for i := range out {
-			out[i] += bias.RawData()[i%Cout]
+	// Reshape weight to [KD*KH*KW*Cin, Cout]
+	wFlat := make([]float32, colCols*Cout)
+	for kd := 0; kd < KD; kd++ {
+		for kh := 0; kh < KH; kh++ {
+			for kw := 0; kw < KW; kw++ {
+				for ci := 0; ci < Cin; ci++ {
+					for co := 0; co < Cout; co++ {
+						wIdx := (((kd*KH+kh)*KW+kw)*Cin+ci)*Cout + co
+						cIdx := (((kd*KH+kh)*KW+kw)*Cin+ci)*Cout + co
+						wFlat[cIdx] = weight.data[wIdx]
+					}
+				}
+			}
 		}
 	}
 
-	return NewOwned(out, []int64{int64(N), int64(Dout), int64(Hout), int64(Wout), int64(Cout)}), nil
+	// Transpose wFlat to [Cout, KD*KH*KW*Cin] so each row is a column of wFlat.
+	// MatMulTransB(col [colRows, colCols], wT [Cout, colCols]) gives
+	// c[i,co] = dot(col[i,:], wT[co,:]) = dot(col[i,:], wFlat[:,co]).
+	wT := make([]float32, Cout*colCols)
+	for k := 0; k < colCols; k++ {
+		for co := 0; co < Cout; co++ {
+			wT[co*colCols+k] = wFlat[k*Cout+co]
+		}
+	}
+
+	outData := make([]float32, colRows*Cout)
+	MatMulTransB(outData, Cout, col, wT, colRows, Cout, colCols)
+
+	// Add bias
+	if bias != nil {
+		for i := range outData {
+			outData[i] += bias.data[i%Cout]
+		}
+	}
+
+	outShape := []int64{int64(N), int64(Dout), int64(Hout), int64(Wout), int64(Cout)}
+	return NewOwned(outData, outShape), nil
 }
 
 // ---------- CausalConv3D ----------

@@ -44,21 +44,24 @@ var (
 )
 
 const (
-	version     = 1.0
-	dtypeF32    = 0
-	dtypeINT8   = 1
-	dtypeINT4   = 2
+	version   = 1.0
+	dtypeF32  = 0
+	dtypeINT8 = 1
+	dtypeINT4 = 2
 )
 
-// Tensor describes one mapped tensor.
+// Tensor describes one mapped tensor. Layer, when non-empty, names the
+// logical layer (e.g. a transformer layer or voice entry) this tensor
+// belongs to; callers can group tensors by layer with Layers/TensorsByLayer.
 type Tensor struct {
 	Name   string
 	Shape  []int64
-	DType  string // "F32", "INT8", "INT4"
-	Scale  float32 // per-tensor scale (used when len(Scales)==0)
+	DType  string    // "F32", "INT8", "INT4"
+	Layer  string    // logical layer/group name; empty when not layered
+	Scale  float32   // per-tensor scale (used when len(Scales)==0)
 	Scales []float32 // per-channel scales (one per output row)
-	Offset uint64 // offset within blob of raw data
-	Len    uint64 // raw data length in bytes
+	Offset uint64    // offset within blob of raw data
+	Len    uint64    // raw data length in bytes
 }
 
 // File is an open binmap archive backed by a byte slice (mmap-safe).
@@ -166,6 +169,36 @@ func (f *File) Has(name string) bool {
 	return f.Tensor(name) != nil
 }
 
+// Layers returns the sorted unique layer names present in the archive.
+// Tensors with an empty Layer are excluded.
+func (f *File) Layers() []string {
+	seen := make(map[string]struct{})
+	for _, t := range f.index {
+		if t.Layer == "" {
+			continue
+		}
+		seen[t.Layer] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for l := range seen {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TensorsByLayer returns the tensors belonging to layer, in index order.
+// Returns nil when no tensors belong to layer.
+func (f *File) TensorsByLayer(layer string) []*Tensor {
+	var out []*Tensor
+	for i := range f.index {
+		if f.index[i].Layer == layer {
+			out = append(out, &f.index[i])
+		}
+	}
+	return out
+}
+
 // Data reads the raw bytes for name into a newly allocated slice.
 func (f *File) Data(name string) ([]byte, error) {
 	t := f.Tensor(name)
@@ -243,6 +276,20 @@ func parseIndex(blob []byte) ([]Tensor, []string, error) {
 		dtype := dtypeString(blob[off])
 		off++
 
+		layerLen, n := readUvarint(blob, off)
+		if n <= 0 {
+			return nil, nil, fmt.Errorf("binmap: read layer len for %q", name)
+		}
+		off += n
+		layer := ""
+		if layerLen > 0 {
+			if off+int(layerLen) > len(blob) {
+				return nil, nil, fmt.Errorf("binmap: truncated layer for %q", name)
+			}
+			layer = string(blob[off : off+int(layerLen)])
+			off += int(layerLen)
+		}
+
 		scaleCount, n := readUvarint(blob, off)
 		if n <= 0 {
 			return nil, nil, fmt.Errorf("binmap: read scale count for %q", name)
@@ -288,6 +335,7 @@ func parseIndex(blob []byte) ([]Tensor, []string, error) {
 			Name:   name,
 			Shape:  shape,
 			DType:  dtype,
+			Layer:  layer,
 			Scale:  scaleFrom(scales),
 			Scales: scales,
 			Offset: dataOffset,
@@ -422,14 +470,71 @@ func ElemCount(shape []int64) (int64, error) {
 	return total, nil
 }
 
-// QTensor carries a tensor's metadata plus its float32 values for writing.
-// Scale is a per-tensor scale; Scales is per-channel (one per output row),
-// used for higher-quality INT8/INT4 distillation. Exactly one is set.
+// MetaPrefix names tensors that hold string metadata instead of weight data.
+// binmap is tensor-native, so non-tensor payloads (tokenizer JSON, model
+// config, voice entry meanings) are stored as F32 byte tensors under
+// __meta__/<key>, where each float32 value holds one byte (0-255, exact in
+// float32) and the raw bytes decode as UTF-8.
+const MetaPrefix = "__meta__/"
+
+// MetaName builds the reserved tensor name for a metadata key.
+func MetaName(key string) string {
+	return MetaPrefix + key
+}
+
+// IsMeta reports whether name is a reserved metadata tensor.
+func IsMeta(name string) bool {
+	return strings.HasPrefix(name, MetaPrefix)
+}
+
+// MetaString decodes a reserved __meta__/<key> F32 byte tensor as its UTF-8
+// string value. Each float32 value holds one byte (0-255). Returns an error
+// when the tensor is not F32 or missing.
+func (f *File) MetaString(name string) (string, error) {
+	t := f.Tensor(name)
+	if t == nil {
+		return "", fmt.Errorf("binmap: meta tensor %q not found", name)
+	}
+	if t.DType != "F32" {
+		return "", fmt.Errorf("binmap: meta tensor %q has dtype %q, want F32", name, t.DType)
+	}
+	vals, err := f.Float32(name)
+	if err != nil {
+		return "", err
+	}
+	out := make([]byte, len(vals))
+	for i, v := range vals {
+		out[i] = byte(v)
+	}
+	return string(out), nil
+}
+
+// MetaBytes returns the raw bytes of a reserved __meta__/<key> tensor.
+func (f *File) MetaBytes(name string) ([]byte, error) {
+	t := f.Tensor(name)
+	if t == nil {
+		return nil, fmt.Errorf("binmap: meta tensor %q not found", name)
+	}
+	if t.DType != "F32" {
+		return nil, fmt.Errorf("binmap: meta tensor %q has dtype %q, want F32", name, t.DType)
+	}
+	vals, err := f.Float32(name)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(vals))
+	for i, v := range vals {
+		out[i] = byte(v)
+	}
+	return out, nil
+}
+
 type QTensor struct {
 	Name   string
 	Shape  []int64
-	DType  string // "F32", "INT8", "INT4"
-	Scale  float32 // per-tensor scale (set when len(Scales)==0)
+	DType  string    // "F32", "INT8", "INT4"
+	Layer  string    // logical layer/group name; empty when not layered
+	Scale  float32   // per-tensor scale (set when len(Scales)==0)
 	Scales []float32 // per-channel scales (one per output row)
 	Values []float32
 }
@@ -448,11 +553,13 @@ func CreateBytes(comment string, tensors []QTensor) ([]byte, error) {
 	dataLens := make([]uint64, len(sorted))
 	allScales := make([][]float32, len(sorted))
 	dtypes := make([]string, len(sorted))
+	layers := make([]string, len(sorted))
 	shapes := make([][]int64, len(sorted))
 	names := make([]string, len(sorted))
 
 	for i, t := range sorted {
 		names[i] = t.Name
+		layers[i] = t.Layer
 		shapes[i] = t.Shape
 		dtypes[i] = t.DType
 
@@ -469,8 +576,9 @@ func CreateBytes(comment string, tensors []QTensor) ([]byte, error) {
 	idxSize := putUvarintSize(uint64(len(sorted)))
 	for i := range sorted {
 		idxSize += putUvarintSize(uint64(len(names[i]))) + len(names[i])
-		idxSize += 1 // dtype
-		idxSize += putUvarintSize(uint64(len(allScales[i]))) // scale count
+		idxSize += 1                                                       // dtype
+		idxSize += putUvarintSize(uint64(len(layers[i]))) + len(layers[i]) // layer
+		idxSize += putUvarintSize(uint64(len(allScales[i])))               // scale count
 		for range allScales[i] {
 			idxSize += 4 // each scale float32
 		}
@@ -490,6 +598,8 @@ func CreateBytes(comment string, tensors []QTensor) ([]byte, error) {
 		idxBuf = putUvarint(idxBuf, uint64(len(names[i])))
 		idxBuf = append(idxBuf, names[i]...)
 		idxBuf = append(idxBuf, byte(dtypeCode(dtypes[i])))
+		idxBuf = putUvarint(idxBuf, uint64(len(layers[i])))
+		idxBuf = append(idxBuf, layers[i]...)
 		idxBuf = putUvarint(idxBuf, uint64(len(allScales[i])))
 		for _, s := range allScales[i] {
 			idxBuf = binary.LittleEndian.AppendUint32(idxBuf, math.Float32bits(s))

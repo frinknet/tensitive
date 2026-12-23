@@ -27,12 +27,29 @@ func RMSNorm(x, weight *Tensor, eps float32) (*Tensor, error) {
 		nonChan *= x.shape[i]
 	}
 
-	out := make([]float32, len(x.RawData()))
-	xData := x.RawData()
 	var wData []float32
 	if weight != nil {
 		wData = weight.RawData()
 	}
+
+	// GPU path: normalize all rows at once, then apply weight on CPU.
+	if GPUAvailable() {
+		out := make([]float32, len(x.RawData()))
+		if err := rmsNormF32GPU(x.RawData(), out, int(nonChan), C, eps); err == nil {
+			if wData != nil {
+				for i := range out {
+					out[i] *= wData[i%int(C)]
+				}
+			}
+			outShape := make([]int64, x.Rank())
+			copy(outShape, x.shape)
+			return NewOwned(out, outShape), nil
+		}
+	}
+
+	// CPU fallback.
+	out := make([]float32, len(x.RawData()))
+	xData := x.RawData()
 
 	baseOut := 0
 	for nc := int64(0); nc < nonChan; nc++ {
@@ -83,8 +100,6 @@ func InstanceNorm(x, weight, bias *Tensor, eps float32) (*Tensor, error) {
 		nonChan *= x.shape[i]
 	}
 
-	out := make([]float32, len(x.RawData()))
-	xData := x.RawData()
 	var wData, bData []float32
 	if weight != nil {
 		wData = weight.RawData()
@@ -92,6 +107,30 @@ func InstanceNorm(x, weight, bias *Tensor, eps float32) (*Tensor, error) {
 	if bias != nil {
 		bData = bias.RawData()
 	}
+
+	// GPU path: normalize all rows at once, then apply weight/bias on CPU.
+	if GPUAvailable() {
+		out := make([]float32, len(x.RawData()))
+		if err := layerNormF32GPU(x.RawData(), out, int(nonChan), C, eps); err == nil {
+			if wData != nil {
+				for i := range out {
+					out[i] *= wData[i%int(C)]
+				}
+			}
+			if bData != nil {
+				for i := range out {
+					out[i] += bData[i%int(C)]
+				}
+			}
+			outShape := make([]int64, x.Rank())
+			copy(outShape, x.shape)
+			return NewOwned(out, outShape), nil
+		}
+	}
+
+	// CPU fallback.
+	out := make([]float32, len(x.RawData()))
+	xData := x.RawData()
 
 	for nc := int64(0); nc < nonChan; nc++ {
 		base := nc * int64(C)

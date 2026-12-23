@@ -14,7 +14,7 @@ func TestCreateOpenRoundTrip(t *testing.T) {
 		{Name: "empty", Shape: []int64{0}, DType: "F32", Values: []float32{}},
 		// 2D per-channel: [2 out, 4 in]
 		{Name: "fc.weight", Shape: []int64{2, 4}, DType: "INT8", Values: []float32{
-			1.0, 2.0, 3.0, 4.0,   // row 0
+			1.0, 2.0, 3.0, 4.0, // row 0
 			-10.0, -20.0, -30.0, -40.0, // row 1 (different scale)
 		}},
 	}
@@ -114,4 +114,58 @@ func TestNoSeparator(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing separator")
 	}
+}
+
+func TestLayers(t *testing.T) {
+	tensors := []QTensor{
+		{Name: "layers.0.attn.w", Shape: []int64{2, 2}, DType: "F32", Layer: "layers.0", Values: []float32{1, 2, 3, 4}},
+		{Name: "layers.0.mlp.w", Shape: []int64{2}, DType: "F32", Layer: "layers.0", Values: []float32{5, 6}},
+		{Name: "layers.1.attn.w", Shape: []int64{2, 2}, DType: "F32", Layer: "layers.1", Values: []float32{7, 8, 9, 10}},
+		{Name: "unlayered.bias", Shape: []int64{2}, DType: "F32", Values: []float32{11, 12}},
+	}
+
+	data, err := CreateBytes("layered archive", tensors)
+	if err != nil {
+		t.Fatalf("CreateBytes: %v", err)
+	}
+
+	f, err := Open(data)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer f.Close()
+
+	wantLayers := []string{"layers.0", "layers.1"}
+	if got := f.Layers(); !slicesEqual(got, wantLayers) {
+		t.Fatalf("Layers=%v want %v", got, wantLayers)
+	}
+
+	l0 := f.TensorsByLayer("layers.0")
+	if len(l0) != 2 {
+		t.Fatalf("TensorsByLayer(layers.0)=%d want 2", len(l0))
+	}
+	l1 := f.TensorsByLayer("layers.1")
+	if len(l1) != 1 || l1[0].Name != "layers.1.attn.w" {
+		t.Fatalf("TensorsByLayer(layers.1)=%v want [layers.1.attn.w]", l1)
+	}
+	// Unlayered tensor still reachable by name.
+	if f.Tensor("unlayered.bias") == nil {
+		t.Fatal("unlayered.bias missing")
+	}
+	// Non-existent layer yields nil.
+	if got := f.TensorsByLayer("missing"); got != nil {
+		t.Fatalf("TensorsByLayer(missing)=%v want nil", got)
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

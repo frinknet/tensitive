@@ -13,6 +13,9 @@ import (
 // T_out = (T + 2*pad - dilation*(K-1) - 1)/stride + 1.
 //
 // Support: any kernel size, stride >= 1, pad >= 0, dilation >= 1.
+//
+// Uses im2col to lower the convolution into a GEMM over MatMulTransB,
+// which dispatches to GPU first, then arch assembly, then generic CPU.
 func Conv1D(x, weight, bias *Tensor, stride, pad, dilation int) (*Tensor, error) {
 	if x == nil || weight == nil {
 		return nil, errors.New("tensor: conv1d requires non-nil x and weight")
@@ -53,36 +56,66 @@ func Conv1D(x, weight, bias *Tensor, stride, pad, dilation int) (*Tensor, error)
 		return nil, fmt.Errorf("tensor: conv1d output too small: Tout=%d", Tout)
 	}
 
-	out := make([]float32, B*Tout*Cout)
+	// Build im2col matrix: [B*Tout, K*Cin]
+	colRows := B * Tout
+	colCols := K * Cin
+	col := make([]float32, colRows*colCols)
 
+	colIdx := 0
 	for b := 0; b < B; b++ {
 		for t := 0; t < Tout; t++ {
-			for co := 0; co < Cout; co++ {
-				var sum float32
-				for ki := 0; ki < K; ki++ {
-					ti := t*stride + ki*dilation - pad
-					if ti >= 0 && ti < T {
-						for ci := 0; ci < Cin; ci++ {
-							sum += x.data[(b*T+ti)*Cin+ci] * weight.data[(ki*Cin+ci)*Cout+co]
-						}
+			for ki := 0; ki < K; ki++ {
+				ti := t*stride + ki*dilation - pad
+				if ti >= 0 && ti < T {
+					base := (b*T + ti) * Cin
+					for ci := 0; ci < Cin; ci++ {
+						col[colIdx] = x.data[base+ci]
+						colIdx++
+					}
+				} else {
+					for ci := 0; ci < Cin; ci++ {
+						col[colIdx] = 0
+						colIdx++
 					}
 				}
-				out[(b*Tout+t)*Cout+co] = sum
 			}
 		}
 	}
 
+	// Reshape weight to [K*Cin, Cout]
+	wFlat := make([]float32, colCols*Cout)
+	for ki := 0; ki < K; ki++ {
+		for ci := 0; ci < Cin; ci++ {
+			for co := 0; co < Cout; co++ {
+				wIdx := (ki*Cin+ci)*Cout + co
+				cIdx := (ki*Cin+ci)*Cout + co
+				wFlat[cIdx] = weight.data[wIdx]
+			}
+		}
+	}
+
+	// Transpose wFlat to [Cout, K*Cin] so each row is a column of wFlat.
+	// MatMulTransB(col [colRows, colCols], wT [Cout, colCols]) gives
+	// c[i,co] = dot(col[i,:], wT[co,:]) = dot(col[i,:], wFlat[:,co]).
+	wT := make([]float32, Cout*colCols)
+	for k := 0; k < colCols; k++ {
+		for co := 0; co < Cout; co++ {
+			wT[co*colCols+k] = wFlat[k*Cout+co]
+		}
+	}
+
+	outData := make([]float32, colRows*Cout)
+	MatMulTransB(outData, Cout, col, wT, colRows, Cout, colCols)
+
+	// Add bias
 	if bias != nil {
-		for b := 0; b < B; b++ {
-			for t := 0; t < Tout; t++ {
-				for co := 0; co < Cout; co++ {
-					out[(b*Tout+t)*Cout+co] += bias.data[co]
-				}
-			}
+		for i := range outData {
+			outData[i] += bias.data[i%Cout]
 		}
 	}
 
-	return NewOwned(out, []int64{int64(B), int64(Tout), int64(Cout)}), nil
+	outShape := []int64{int64(B), int64(Tout), int64(Cout)}
+	return NewOwned(outData, outShape), nil
 }
 
 // ConvTranspose1D performs a transposed convolution (fractionally-strided
