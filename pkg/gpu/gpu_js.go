@@ -9,7 +9,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"tensitive/pkg/unjail"
+	"github.com/frinknet/tensitive/pkg/unjail"
 )
 
 // jsDevice is the WASM backend. It talks to navigator.gpu through the

@@ -4,7 +4,7 @@
 // build tags and runtime CPU detection, with no caller-facing flags.
 package tensitive
 
-import "tensitive/pkg/tensor"
+import "github.com/frinknet/tensitive/pkg/tensor"
 
 // Tensor is a dense, row-major float32 tensor.
 type Tensor = tensor.Tensor

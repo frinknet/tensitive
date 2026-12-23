@@ -1,44 +1,47 @@
 # tensitive
 
-CPU tensor host library with SIMD kernels for amd64 (AVX2+FMA) and arm64
-(NEON), plus portable Go fallbacks for wasm and other platforms. Zero-conf:
-the right kernel is selected by build tags and runtime CPU detection, with no
-caller-facing flags.
-
-Used by fastSD, SDXS, PocketTTS, kNN-VC, Moonshine-STT, RWKV, and remagen
-for shared tensor math across mobile, desktop, and WASM.
+Unified tensor math library for hosting AI in golang. many primatives.
 
 ## Layout
 
 ```
 tensitive/
-├── tensible.go          # Root facade package — re-exports tensor API
+├── tensitive.go          # Root facade package — re-exports tensor API
 ├── go.mod               # module tensitive (go 1.22, golang.org/x/sys/cpu)
+├── build.sh             # build helper
 ├── pkg/tensor/          # Tensor math library
-│   ├── tensor.go        # Tensor struct (shape + data), constructors
-│   ├── tensor_runtime.go# ParallelRange worker pool
-│   ├── tensor_util.go   # ShapeElemCount, normalizeDim, computeStrides, PhiloxRNG, DiffusionStep, TopK
-│   ├── tensor_axpy.go   # Axpy
-│   ├── tensor_dot.go    # DotProduct
-│   ├── tensor_gemm.go   # MatMulTransB, OuterProduct, Gemv, QuantizedMatMul, MatMulTernary
-│   ├── tensor_nn_ops.go # Softmax, LayerNorm, MatMul (batched)
-│   ├── tensor_nn_ext.go # GroupNorm, GEGLU, ParamFreeSigmoidAttn, LCMStep, ReLU, LeakyReLU, Silu, Mish, Sigmoid, Tanh, Softplus, SquaredReLU
+│   ├── tensor_tensor.go   # Tensor struct (shape + data), constructors
+│   ├── tensor_runtime.go  # ParallelRange worker pool
+│   ├── tensor_util.go     # ShapeElemCount, normalizeDim, computeStrides, PhiloxRNG, DiffusionStep, TopK
+│   ├── tensor_axpy.go     # Axpy
+│   ├── tensor_dot.go      # DotProduct
+│   ├── tensor_gemm.go     # MatMulTransB, OuterProduct, Gemv, QuantizedMatMul, MatMulTernary
+│   ├── tensor_nn_ops.go   # Softmax, LayerNorm, MatMul (batched)
+│   ├── tensor_nn_ext.go   # GroupNorm, GEGLU, ParamFreeSigmoidAttn, LCMStep, ReLU, LeakyReLU, Silu, Mish, Sigmoid, Tanh, Softplus, SquaredReLU
 │   ├── tensor_shape_ops.go # Narrow, Gather, Transpose, Concat, Pad, Roll, Shift, Flip, Reverse, OneHot
-│   ├── tensor_conv2d.go # Conv2D_NHWC, UpsampleNearest2x, PixelShuffle2x, DepthwiseConv2D, ConvTranspose2D, AvgPool2D, MaxPool2D, InterpolateBilinear
-│   ├── tensor_conv1d.go # Conv1D, ConvTranspose1D
-│   ├── tensor_pool.go   # MaxPool1D/3D, AvgPool1D/3D, AdaptiveAvgPool1D/2D, AdaptiveMaxPool2D, LpPool2D
-│   ├── tensor_rwkv.go   # TokenShift, WKVDecay, WKV6, WKV7, HeadGroupNorm, SquaredReLU, SelectiveScan, LSTMCell, GRUCell
-│   ├── tensor_quant.go  # QuantizeSymmetric/Affine, DequantizeSymmetric/Affine, Requantize (INT8), QuantizeSymmetricINT4/DequantizeINT4 (INT4 block-packed), Encode/Decode (FP8 E4M3/E5M2, FP16, BF16), IsFiniteScale
-│   ├── tensor_signal.go # FFT/IFFT (radix-2 Cooley-Tukey), STFT/ISTFT, HannWindow, HzToMel/MelToHz, MelFilterbank, LogMelSpectrogram, ResamplePolyphase, PreEmphasis/DeEmphasis
-│   ├── tensor_interp.go # InterpolateNearest1D/Linear1D/Bilinear2D/Bicubic2D, AreaInterpolation1D, GridSample2D, ROIAlign2D
+│   ├── tensor_conv2d.go   # Conv2D_NHWC, UpsampleNearest2x, PixelShuffle2x, DepthwiseConv2D, ConvTranspose2D, AvgPool2D, MaxPool2D, InterpolateBilinear
+│   ├── tensor_conv1d.go   # Conv1D, ConvTranspose1D
+│   ├── tensor_pool.go     # MaxPool1D/3D, AvgPool1D/3D, AdaptiveAvgPool1D/2D, AdaptiveMaxPool2D, LpPool2D
+│   ├── tensor_recurrent.go # TokenShift, WKVDecay, WKV6, WKV7, HeadGroupNorm, SquaredReLU, SelectiveScan, LSTMCell, GRUCell
+│   ├── tensor_quant.go    # QuantizeSymmetric/Affine, DequantizeSymmetric/Affine, Requantize (INT8), QuantizeSymmetricINT4/DequantizeINT4 (INT4 block-packed), Encode/Decode (FP8 E4M3/E5M2, FP16, BF16), IsFiniteScale
+│   ├── tensor_signal.go   # FFT/IFFT (radix-2 Cooley-Tukey), STFT/ISTFT, HannWindow, HzToMel/MelToHz, MelFilterbank, LogMelSpectrogram, ResamplePolyphase, PreEmphasis/DeEmphasis
+│   ├── tensor_interp.go   # InterpolateNearest1D/Linear1D/Bilinear2D/Bicubic2D, AreaInterpolation1D, GridSample2D, ROIAlign2D
 │   ├── tensor_decoding.go # MultinomialSample, TopP, CTCGreedyDecode, BeamSearchStep, BeamCandidate
-│   ├── tensor_cv.go     # ColorConvert (RGB/BGR/HSV/YCbCr/Grayscale), NMS (Non-Maximum Suppression), Detection, Argsort, RadixSort, QuaternionToRotMat, Covariance3D, OpticalFlowWarp
-│   ├── tensor_conv3d.go # Conv3D, CausalConv3D, ConvTranspose3D, DeformableConv2D (NDHWC)
+│   ├── tensor_cv.go       # ColorConvert (RGB/BGR/HSV/YCbCr/Grayscale), NMS (Non-Maximum Suppression), Detection, Argsort, RadixSort, QuaternionToRotMat, Covariance3D, OpticalFlowWarp
+│   ├── tensor_conv3d.go   # Conv3D, CausalConv3D, ConvTranspose3D, DeformableConv2D (NDHWC)
 │   ├── tensor_activations.go # ReLU6, PReLU, ELU, CELU, SELU, SwiGLU, ReGLU, BilinearGLU, Snake, SnakeBeta
-│   ├── tensor_norms.go  # RMSNorm, InstanceNorm, BatchNorm, AdaLN, AdaGN, L2Norm, LpNorm, WeightNorm
-│   ├── tensor_posemb.go # SinusoidalPosEmbed/Tensor, FourierFeatures, RoPE2DAxial, RoPE3D
-│   ├── tensor_reduce.go # Sum, Prod, Mean, Var, Std, Max, Min, ArgMax, ArgMin, All, Any, CountNonZero, LogSumExp, CumSum, CumProd, Diff
-│   ├── tensor_shape.go  # View, Flatten, Squeeze, Unsqueeze, Permute, BroadcastTo, Expand, Repeat, Tile, Slice, GatherND, IndexSelect, Scatter, ScatterAdd, ScatterMax, MaskedFill, MaskedSelect, NonZero, Diag, Triu, Tril, Eye, Trace
+│   ├── tensor_norms.go    # RMSNorm, InstanceNorm, BatchNorm, AdaLN, AdaGN, L2Norm, LpNorm, WeightNorm
+│   ├── tensor_posemb.go   # SinusoidalPosEmbed/Tensor, FourierFeatures, RoPE2DAxial, RoPE3D
+│   ├── tensor_reduce.go   # Sum, Prod, Mean, Var, Std, Max, Min, ArgMax, ArgMin, All, Any, CountNonZero, LogSumExp, CumSum, CumProd, Diff
+│   ├── tensor_shape.go    # View, Flatten, Squeeze, Unsqueeze, Permute, BroadcastTo, Expand, Repeat, Tile, Slice, GatherND, IndexSelect, Scatter, ScatterAdd, ScatterMax, MaskedFill, MaskedSelect, NonZero, Diag, Triu, Tril, Eye, Trace
+│   ├── tensor_broadcast.go # BroadcastAdd, BroadcastMul
+│   ├── tensor_concat.go   # Concat
+│   ├── tensor_attn_mask.go # attention masks
+│   ├── tensor_gpu.go      # GPU tensor ops
+│   ├── tensor_gpu_stub.go # GPU stub
+│   ├── tensor_dot_noasm.go  //go:build !amd64 && !arm64
+│   ├── tensor_gemm_noarm64.go //go:build !arm64
+│   ├── tensor_axpy_noamd64.go //go:build !amd64
 │   ├── tensor_axpy_amd64.go   //go:build amd64
 │   ├── tensor_dot_amd64.go  //go:build amd64
 │   ├── tensor_gemm_amd64.go //go:build amd64

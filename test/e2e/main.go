@@ -5,9 +5,9 @@ import (
 	"math"
 	"os"
 
-	"tensitive/pkg/binmap"
-	"tensitive/pkg/safetensors"
-	"tensitive/pkg/tensor"
+	"github.com/frinknet/tensitive/pkg/binmap"
+	"github.com/frinknet/tensitive/pkg/safetensors"
+	"github.com/frinknet/tensitive/pkg/tensor"
 )
 
 func check(err error, msg string) {

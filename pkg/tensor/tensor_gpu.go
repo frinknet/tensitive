@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"sync"
 
-	"tensitive/pkg/gpu"
+	"github.com/frinknet/tensitive/pkg/gpu"
 )
 
 var (

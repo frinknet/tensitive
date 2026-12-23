@@ -2,7 +2,7 @@
 
 package tensor
 
-import "tensitive/pkg/gpu"
+import "github.com/frinknet/tensitive/pkg/gpu"
 
 // initGPU stub: nogpu build disables GPU entirely.
 func initGPU() (gpu.Device, error) {

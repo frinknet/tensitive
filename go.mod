@@ -1,4 +1,4 @@
-module tensitive
+module github.com/frinknet/tensitive
 
 go 1.22
 
