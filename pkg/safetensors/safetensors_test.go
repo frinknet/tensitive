@@ -211,6 +211,42 @@ func TestWriteReadFileRoundTrip(t *testing.T) {
 	}
 }
 
+func TestOpenStoreFileRoundTrip(t *testing.T) {
+	tensors := []SafetensorsTensor{
+		makeTensor("w", []float32{1, 2, 3, 4, 5, 6}, []int64{2, 3}),
+	}
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "model.safetensors")
+
+	if err := WriteFile(path, tensors); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	store, err := OpenStore(path, StoreOptions{})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	got, err := store.Tensor("w")
+	if err != nil {
+		t.Fatalf("store.Tensor(w): %v", err)
+	}
+	for i := range tensors[0].Data {
+		if got.Data[i] != tensors[0].Data[i] {
+			t.Fatalf("got[%d]=%v, want %v", i, got.Data[i], tensors[0].Data[i])
+		}
+	}
+}
+
+func TestOpenStoreMissingFileFails(t *testing.T) {
+	if _, err := OpenStore("/nonexistent/model.safetensors", StoreOptions{}); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}
+
+
+
 func TestKeyMapper(t *testing.T) {
 	tensors := []SafetensorsTensor{
 		makeTensor("old.name.weight", []float32{1, 2}, []int64{2}),

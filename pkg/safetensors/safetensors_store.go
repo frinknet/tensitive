@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 )
@@ -34,6 +33,7 @@ type StoreOptions struct {
 
 type Store struct {
 	raw     []byte
+	mmap    []byte // mmap'd file region (non-nil when opened via OpenStore); munmapped on Close
 	entries map[string]storeEntry
 	names   []string
 	// metadata holds the safetensors "__metadata__" key/value pairs from the
@@ -57,12 +57,18 @@ type storeHeaderEntry struct {
 }
 
 func OpenStore(path string, opts StoreOptions) (*Store, error) {
-	data, err := os.ReadFile(path)
+	data, err := mmapFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("safetensors: read %s: %w", path, err)
+		return nil, fmt.Errorf("safetensors: open %s: %w", path, err)
 	}
 
-	return OpenStoreFromBytes(data, opts)
+	store, err := OpenStoreFromBytes(data, opts)
+	if err != nil {
+		munmapData(data)
+		return nil, err
+	}
+	store.mmap = data
+	return store, nil
 }
 
 //nolint:gocognit,cyclop,funlen // Header parsing/validation must stay explicit for robustness.
@@ -266,6 +272,10 @@ func (s *Store) ReadAll() (map[string]*SafetensorsTensor, error) {
 }
 
 func (s *Store) Close() {
+	if s.mmap != nil {
+		munmapData(s.mmap)
+		s.mmap = nil
+	}
 	s.raw = nil
 	s.entries = nil
 	s.names = nil
